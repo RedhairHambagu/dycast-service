@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Dycast 抖音弹幕助手",
+  "version": "1.0.0",
+  "description": "在抖音直播页中连接弹幕，并通过 Chrome 侧边栏实时查看。",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "cookies", "sidePanel"],
+  "host_permissions": ["https://*.douyin.com/*"],
+  "action": {
+    "default_title": "Dycast 弹幕助手",
+    "default_popup": "extension/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "extension/sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://live.douyin.com/*"],
+      "js": ["mssdk.js", "content-runtime.js"],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

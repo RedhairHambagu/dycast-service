@@ -15,6 +15,7 @@
       'room-message-cast': method === CastMethod.ROOM_MESSAGE,
       'exhibition-chat-cast': method === CastMethod.EXHIBITION_CHAT,
       'lucky-box-cast': method === CastMethod.LUCKY_BOX,
+      'blacklist-cast': props.highlighted,
       'copyable': isCopyable,
       'touching': isTouching
     }"
@@ -71,6 +72,7 @@ interface CastItemProps {
   content?: string;
   rtfContent?: CastRtfContent[];
   giftThreshold?: number;
+  highlighted?: boolean;
 }
 
 const props = withDefaults(defineProps<CastItemProps>(), {
@@ -501,6 +503,27 @@ $giftText: #eba825;
     }
     .prefix {
       color: #2acb42;
+    }
+  }
+  &.blacklist-cast {
+    background: linear-gradient(135deg, rgba(220, 38, 38, 0.18) 0%, rgba(159, 18, 57, 0.18) 100%);
+    border-left: 3px solid #dc2626;
+    padding: 4px 8px;
+    border-radius: 4px;
+    margin: 2px 0;
+    .nickname {
+      color: #b91c1c;
+      font-weight: 700;
+    }
+    .prefix {
+      color: #dc2626;
+    }
+    .text {
+      color: #7f1d1d;
+      font-weight: 600;
+    }
+    .touser {
+      color: #b91c1c;
     }
   }
   &.screen-chat-cast {

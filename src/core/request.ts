@@ -3,7 +3,33 @@ import { decodeResponse } from './model';
 import { getMsToken } from './signature';
 import { makeUrlParams, parseLiveHtml } from './util';
 import { cookieService } from '@/services/cookieService';
-import { CLog } from '@/utils/logUtil';
+
+export interface DyCastRequestOptions {
+  baseUrl?: string;
+  credentials?: RequestCredentials;
+  useManualCookieProxy?: boolean;
+}
+
+export const DEFAULT_DYCAST_REQUEST_OPTIONS: Readonly<Required<DyCastRequestOptions>> = Object.freeze({
+  baseUrl: '/dylive',
+  credentials: 'same-origin',
+  useManualCookieProxy: true
+});
+
+export const DIRECT_DOUYIN_REQUEST_OPTIONS: Readonly<Required<DyCastRequestOptions>> = Object.freeze({
+  baseUrl: 'https://live.douyin.com',
+  credentials: 'include',
+  useManualCookieProxy: false
+});
+
+const resolveRequestOptions = (options?: DyCastRequestOptions): Required<DyCastRequestOptions> => ({
+  ...DEFAULT_DYCAST_REQUEST_OPTIONS,
+  ...options
+});
+
+export const buildDyCastRequestUrl = (baseUrl: string, path: string): string => {
+  return `${baseUrl.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+};
 
 /**
  * 获取手动 Cookie（如果已设置）
@@ -16,15 +42,20 @@ const getManualCookie = (): string | undefined => {
 /**
  * 请求直播间信息
  */
-export const fetchLiveInfo = async function (id: string) {
+export const fetchLiveInfo = async function (id: string, options?: DyCastRequestOptions) {
   try {
-    const manualCookie = getManualCookie();
-    // 通过自定义 header 传递手动 Cookie
+    const requestOptions = resolveRequestOptions(options);
     const headers: HeadersInit = {};
-    if (manualCookie) {
-      headers['X-Manual-Cookie'] = manualCookie;
+    if (requestOptions.useManualCookieProxy) {
+      const manualCookie = getManualCookie();
+      if (manualCookie) {
+        headers['X-Manual-Cookie'] = manualCookie;
+      }
     }
-    const response = await fetch(`/dylive/${id}`, { headers });
+    const response = await fetch(buildDyCastRequestUrl(requestOptions.baseUrl, id), {
+      headers,
+      credentials: requestOptions.credentials
+    });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
@@ -40,16 +71,16 @@ export const fetchLiveInfo = async function (id: string) {
  * @param id 房间号
  * @returns
  */
-export const getLiveInfo = async function (id: string) {
+export const getLiveInfo = async function (id: string, options?: DyCastRequestOptions) {
   try {
-    const html = await fetchLiveInfo(id);
+    const html = await fetchLiveInfo(id, options);
     const first = parseLiveHtml(html);
     if (first) return first;
     else {
       // 如第一次请求无 cookie => __ac_nonce，无法获得目标信息
       // 但第一次请求会返回 cookie => __ac_nonce
       // 请求第二次
-      const realHtml = await fetchLiveInfo(id);
+      const realHtml = await fetchLiveInfo(id, options);
       const second = parseLiveHtml(realHtml);
       if (second) return second;
       else throw new Error('Get Live Info Error');
@@ -109,7 +140,11 @@ const defaultIMFetchParams = {
  * @param uniqueId
  * @param roomNum 房间号；暂不需要
  */
-export const fetchImInfo = async function (roomId: string, uniqueId: string) {
+export const fetchImInfo = async function (
+  roomId: string,
+  uniqueId: string,
+  options?: DyCastRequestOptions
+) {
   // 请求需要一些关键参数：msToken、a_bogus
   // 请求成功后会响应 protobuf 二进制数据，解码为 model 的 Response 类型
   // 主要需要里面的 cursor、internal_ext 值
@@ -126,16 +161,20 @@ export const fetchImInfo = async function (roomId: string, uniqueId: string) {
       live_pc: roomId,
       a_bogus: aBogus
     });
-    const url = `/dylive/webcast/im/fetch/?${makeUrlParams(params)}`;
-    const manualCookie = getManualCookie();
-
-    // 通过自定义 header 传递手动 Cookie，代理会转换到 Cookie header
+    const requestOptions = resolveRequestOptions(options);
+    const url = `${buildDyCastRequestUrl(requestOptions.baseUrl, '/webcast/im/fetch/')}?${makeUrlParams(params)}`;
     const headers: HeadersInit = {};
-    if (manualCookie) {
-      headers['X-Manual-Cookie'] = manualCookie;
+    if (requestOptions.useManualCookieProxy) {
+      const manualCookie = getManualCookie();
+      if (manualCookie) {
+        headers['X-Manual-Cookie'] = manualCookie;
+      }
     }
 
-    const buffer = await fetch(url, { headers }).then(res => res.arrayBuffer());
+    const buffer = await fetch(url, {
+      headers,
+      credentials: requestOptions.credentials
+    }).then(res => res.arrayBuffer());
     return buffer;
   } catch (err) {
     return Promise.reject(Error('Fetch Im Info Error'));
@@ -148,10 +187,14 @@ export const fetchImInfo = async function (roomId: string, uniqueId: string) {
  * @param uniqueId
  * @returns
  */
-export const getImInfo = async function (roomId: string, uniqueId: string): Promise<DyImInfo> {
+export const getImInfo = async function (
+  roomId: string,
+  uniqueId: string,
+  options?: DyCastRequestOptions
+): Promise<DyImInfo> {
   const reqMs = Date.now();
   try {
-    const buffer = await fetchImInfo(roomId, uniqueId);
+    const buffer = await fetchImInfo(roomId, uniqueId, options);
     // 请求出错返回的可能为json
     const res = decodeResponse(new Uint8Array(buffer));
     return {

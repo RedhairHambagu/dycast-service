@@ -55,7 +55,12 @@ import type {
   Text,
   User
 } from './model';
-import { getImInfo, getLiveInfo } from './request';
+import {
+  DIRECT_DOUYIN_REQUEST_OPTIONS,
+  getImInfo,
+  getLiveInfo,
+  type DyCastRequestOptions
+} from './request';
 import { getSignature } from './signature';
 import { logUserCast } from '@/utils/debugUtil';
 import { MessageDebugger } from '@/utils/messageDebugger';
@@ -182,6 +187,7 @@ export interface DyMessage {
   room?: LiveRoom;
   rank?: LiveRankItem[];
   bizScene?: string;
+  timestamp?: number; // 消息创建时间，来自 common.createTime
 }
 
 export enum CastMethod {
@@ -396,8 +402,26 @@ enum PayloadType {
 }
 
 /** API */
-// const BASE_URL = 'wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/';
-const BASE_URL = `${location.origin.replace(/^http/, 'ws')}/socket/webcast/im/push/v2/`;
+const getDefaultSocketBaseUrl = () => `${location.origin.replace(/^http/, 'ws')}/socket/webcast/im/push/v2/`;
+const DIRECT_SOCKET_BASE_URL = 'wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/';
+
+export interface DyCastRuntimeOptions {
+  request?: DyCastRequestOptions;
+  socketBaseUrl?: string;
+  useManualCookieProxy?: boolean;
+}
+
+interface ResolvedDyCastRuntimeOptions {
+  request: DyCastRequestOptions;
+  socketBaseUrl: string;
+  useManualCookieProxy: boolean;
+}
+
+export const DIRECT_DOUYIN_RUNTIME_OPTIONS: Readonly<DyCastRuntimeOptions> = Object.freeze({
+  request: DIRECT_DOUYIN_REQUEST_OPTIONS,
+  socketBaseUrl: DIRECT_SOCKET_BASE_URL,
+  useManualCookieProxy: false
+});
 
 /** SDK 版本 */
 const VERSION = '1.0.14-beta.0';
@@ -464,6 +488,9 @@ export class DyCast {
   /** 连接配置 */
   private options: DyCastOptions | undefined;
 
+  /** 运行时网络配置 */
+  private runtime: ResolvedDyCastRuntimeOptions;
+
   // 心跳
   // 主要用于检查消息接收是否正常
   private heartbeatDuration: number = 10000;
@@ -508,9 +535,14 @@ export class DyCast {
   // 消息存档器
   public archiver: MessageArchiver | null;
 
-  constructor(roomNum: string) {
+  constructor(roomNum: string, runtime: DyCastRuntimeOptions = {}) {
     // 初始化
     this.roomNum = roomNum;
+    this.runtime = {
+      request: runtime.request || {},
+      socketBaseUrl: runtime.socketBaseUrl || getDefaultSocketBaseUrl(),
+      useManualCookieProxy: runtime.useManualCookieProxy ?? true
+    };
     this.state = !1;
     // 10秒心跳
     this.heartbeatDuration = 10000;
@@ -963,6 +995,7 @@ export class DyCast {
           data.method = CastMethod.CHAT;
           data.user = this._getCastUser(message.user);
           data.content = message.content;
+          data.timestamp = message.common?.createTime;
           // 获取富文本：包含合并表情
           data.rtfContent = this._getCastRtfContent(message.rtfContentV2);
           processed = true;
@@ -974,6 +1007,7 @@ export class DyCast {
           data.user = this._getCastUser(message.user);
           // 在内容前添加飘屏标识
           data.content = `[飘屏] ${message.content}`;
+          data.timestamp = message.common?.createTime;
           // 获取富文本：包含合并表情
           data.rtfContent = this._getCastRtfContent(message.rtfContentV2);
           processed = true;
@@ -985,6 +1019,7 @@ export class DyCast {
           data.user = this._getCastUser(message.user);
           // 直接显示内容，不添加前缀（通过样式区分）
           data.content = message.content;
+          data.timestamp = message.common?.createTime;
           // 获取富文本：包含合并表情
           data.rtfContent = this._getCastRtfContent(message.rtfContentV2);
           processed = true;
@@ -993,6 +1028,7 @@ export class DyCast {
           message = decodeGiftMessage(payload);
           data.method = CastMethod.GIFT;
           data.user = this._getCastUser(message.user);
+          data.timestamp = message.common?.createTime;
           data.gift = this._getCastGift(message.gift, message.repeatCount || message.comboCount, message.repeatEnd);
           processed = true;
           break;
@@ -1000,6 +1036,7 @@ export class DyCast {
           message = decodeLikeMessage(payload);
           data.method = CastMethod.LIKE;
           data.user = this._getCastUser(message.user);
+          data.timestamp = message.common?.createTime;
           data.content = `为主播点赞了(${message.count})`;
           data.room = { likeCount: message.total };
           processed = true;
@@ -1008,6 +1045,7 @@ export class DyCast {
           message = decodeMemberMessage(payload);
           data.method = CastMethod.MEMBER;
           data.user = this._getCastUser(message.user);
+          data.timestamp = message.common?.createTime;
           data.content = '进入直播间';
           data.room = { audienceCount: message.memberCount };
           processed = true;
@@ -1016,6 +1054,7 @@ export class DyCast {
           message = decodeSocialMessage(payload);
           data.method = CastMethod.SOCIAL;
           data.user = this._getCastUser(message.user);
+          data.timestamp = message.common?.createTime;
           data.content = '关注了主播';
           data.room = { followCount: message.followCount };
           processed = true;
@@ -1024,12 +1063,14 @@ export class DyCast {
           message = decodeEmojiChatMessage(payload);
           data.method = CastMethod.EMOJI_CHAT;
           data.user = this._getCastUser(message.user);
+          data.timestamp = message.common?.createTime;
           data.content = this._getCastEmoji(message.emojiContent);
           processed = true;
           break;
         case CastMethod.ROOM_USER_SEQ:
           message = decodeRoomUserSeqMessage(payload);
           data.method = CastMethod.ROOM_USER_SEQ;
+          data.timestamp = message.common?.createTime;
           data.rank = this._getCastRanksA(message.ranks);
           data.room = { audienceCount: message.total, totalUserCount: message.totalUser };
           processed = true;
@@ -1037,35 +1078,39 @@ export class DyCast {
         case CastMethod.CONTROL:
           message = decodeControlMessage(payload);
           data.method = CastMethod.CONTROL;
+          data.timestamp = message.common?.createTime;
           data.content = message.common?.describe;
           const newStatus = parseInt(message.action || '') || void 0;
           data.room = { status: newStatus };
-          
+
           // 更新本地状态
           if (newStatus) {
             const oldStatus = this.status;
             this.status = newStatus;
             CLog.info(`直播间状态变更: ${oldStatus} -> ${newStatus} (${this.getLiveStatus().msg})`);
           }
-          
+
           processed = true;
           break;
         case CastMethod.ROOM_RANK:
           message = decodeRoomRankMessage(payload);
           data.method = CastMethod.ROOM_RANK;
+          data.timestamp = message.common?.createTime;
           data.rank = this._getCastRanksB(message.ranks);
           processed = true;
           break;
         case CastMethod.ROOM_STATS:
           message = decodeRoomStatsMessage(payload);
           data.method = CastMethod.ROOM_STATS;
+          data.timestamp = message.common?.createTime;
           data.room = { audienceCount: message.displayMiddle };
           processed = true;
           break;
         case CastMethod.NOTIFY_EFFECT:
           message = decodeNotifyEffectMessage(payload);
           data.method = CastMethod.NOTIFY_EFFECT;
-          
+          data.timestamp = message.common?.createTime;
+
           // 提取文本内容
           // 优先级：textV2.displayItems[displayItemType=2].textItem.text > text > 默认值
           let notifyContent = '';
@@ -1096,6 +1141,7 @@ export class DyCast {
         case CastMethod.ROOM_MESSAGE:
           message = decodeRoomMessage(payload);
           data.method = CastMethod.ROOM_MESSAGE;
+          data.timestamp = message.common?.createTime;
           data.bizScene = message.bizScene;
 
           // 格式化消息内容（优先级：displayText > content > bizScene）
@@ -1126,6 +1172,7 @@ export class DyCast {
           }
           
           data.method = CastMethod.FANSCLUB;
+          data.timestamp = message.commonInfo?.createTime;
           data.user = this._getCastUser(message.user);
           
           // 尝试从 commonInfo.displayText 获取格式化内容
@@ -1153,48 +1200,56 @@ export class DyCast {
             }
           }
           data.method = CastMethod.IN_ROOM_BANNER;
+          data.timestamp = message.common?.createTime;
           data.content = message.contentType;
           processed = true;
           break;
         case CastMethod.ROOM_DATA_SYNC:
           message = decodeRoomDataSyncMessage(payload);
           data.method = CastMethod.ROOM_DATA_SYNC;
+          data.timestamp = message.common?.createTime;
           data.content = '数据同步';
           processed = true;
           break;
         case CastMethod.ACTIVITY_EMOJI_GROUPS:
           message = decodeActivityEmojiGroupsMessage(payload);
           data.method = CastMethod.ACTIVITY_EMOJI_GROUPS;
+          data.timestamp = message.common?.createTime;
           data.content = '活动表情';
           processed = true;
           break;
         case CastMethod.GIFT_SORT:
           message = decodeGiftSortMessage(payload);
           data.method = CastMethod.GIFT_SORT;
+          data.timestamp = message.common?.createTime;
           data.content = '礼物排序';
           processed = true;
           break;
         case CastMethod.UPDATE_FAN_TICKET:
           message = decodeUpdateFanTicketMessage(payload);
           data.method = CastMethod.UPDATE_FAN_TICKET;
+          data.timestamp = message.common?.createTime;
           data.content = '粉丝票更新';
           processed = true;
           break;
         case CastMethod.INTERACT_EFFECT:
           message = decodeInteractEffectMessage(payload);
           data.method = CastMethod.INTERACT_EFFECT;
+          data.timestamp = message.common?.createTime;
           data.content = '互动特效';
           processed = true;
           break;
         case CastMethod.RANKLIST_HOUR_ENTRANCE:
           message = decodeRanklistHourEntranceMessage(payload);
           data.method = CastMethod.RANKLIST_HOUR_ENTRANCE;
+          data.timestamp = message.common?.createTime;
           data.content = '小时榜入口';
           processed = true;
           break;
         case CastMethod.CHAT_LIKE:
           message = decodeChatLikeMessage(payload);
           data.method = CastMethod.CHAT_LIKE;
+          data.timestamp = message.common?.createTime;
           data.content = '聊天点赞';
           processed = true;
           break;
@@ -1207,31 +1262,36 @@ export class DyCast {
         case CastMethod.TOP_EFFECT:
           message = decodeTopEffectMessage(payload);
           data.method = CastMethod.TOP_EFFECT;
+          data.timestamp = message.common?.createTime;
           data.content = '顶部特效';
           processed = true;
           break;
         case CastMethod.ROOM_INTRO:
           message = decodeRoomIntroMessage(payload);
           data.method = CastMethod.ROOM_INTRO;
+          data.timestamp = message.common?.createTime;
           data.content = '房间介绍';
           processed = true;
           break;
         case CastMethod.SANDWICH_BORDER:
           message = decodeSandwichBorderMessage(payload);
           data.method = CastMethod.SANDWICH_BORDER;
+          data.timestamp = message.common?.createTime;
           data.content = '边框消息';
           processed = true;
           break;
         case CastMethod.NOTIFY:
           message = decodeNotifyMessage(payload);
           data.method = CastMethod.NOTIFY;
+          data.timestamp = message.common?.createTime;
           data.content = '通知';
           processed = true;
           break;
         case CastMethod.ROOM_NOTIFY:
           message = decodeRoomNotifyMessage(payload);
           data.method = CastMethod.ROOM_NOTIFY;
-          
+          data.timestamp = message.common?.createTime;
+
           // 尝试从 common.displayText 获取格式化内容
           const roomNotifyDisplayText = message.common?.displayText;
           if (roomNotifyDisplayText) {
@@ -1261,18 +1321,21 @@ export class DyCast {
         case CastMethod.QUIZ_AUDIENCE_STATUS:
           message = decodeQuizAudienceStatusMessage(payload);
           data.method = CastMethod.QUIZ_AUDIENCE_STATUS;
+          data.timestamp = message.common?.createTime;
           data.content = '问答状态';
           processed = true;
           break;
         case CastMethod.TEMP_STATE_AREA_REACH:
           message = decodeTempStateAreaReachMessage(payload);
           data.method = CastMethod.TEMP_STATE_AREA_REACH;
+          data.timestamp = message.common?.createTime;
           data.content = '临时状态';
           processed = true;
           break;
         case CastMethod.CORNER_REACH:
           message = decodeCornerReachMessage(payload);
           data.method = CastMethod.CORNER_REACH;
+          data.timestamp = message.common?.createTime;
           data.content = '角落到达';
           processed = true;
           break;
@@ -1281,6 +1344,7 @@ export class DyCast {
           // task_desc: 经典礼物指示器进度展示（绑定指示器）
           message = decodeGrowthTaskMessage(payload);
           data.method = CastMethod.GROWTH_TASK;
+          data.timestamp = message.common?.createTime;
           data.content = message.taskName || '成长任务';
           processed = true;
           break;
@@ -1291,6 +1355,7 @@ export class DyCast {
           const webcastExhibition = decodeWebcastExhibitionChatMessage(payload);
           const exhibition = webcastExhibition.exhibition || {} as any;
           data.method = CastMethod.EXHIBITION_CHAT;
+          data.timestamp = webcastExhibition.common?.createTime;
           const exTemplate = exhibition.template || '';
           if (exhibition.msgType === 'exhibition_naming_chat_message_v2') {
             // 冠名：{0:user} 成功冠名了{1:string}{2:image}
@@ -1314,6 +1379,7 @@ export class DyCast {
         case CastMethod.LUCKY_BOX:
           message = decodeLuckyBoxMessage(payload);
           data.method = CastMethod.LUCKY_BOX;
+          data.timestamp = message.common?.createTime;
           data.user = this._getCastUser(message.user);
           // 模板: "{0:user} 送出{1:string}{2:image}x1，价值{3:string}"
           if (message.luckyBox?.template) {
@@ -1335,6 +1401,7 @@ export class DyCast {
           // 连麦贡献消息: Field 2=user_id, Field 7/8=值"1"
           message = decodeLinkerContributeMessage(payload);
           data.method = CastMethod.LINKER_CONTRIBUTE;
+          data.timestamp = message.timestamp; // LinkerContributeMessage 有自己的 timestamp 字段
           data.content = `连麦贡献: ${message.userId || ''}`;
           processed = true;
           break;
@@ -1342,6 +1409,7 @@ export class DyCast {
           // 连麦消息: Field 3=roomId
           message = decodeLinkMessage(payload);
           data.method = CastMethod.LINK_MESSAGE;
+          data.timestamp = message.common?.createTime;
           data.content = `连麦消息`;
           processed = true;
           break;
@@ -1349,6 +1417,7 @@ export class DyCast {
           // 连麦方式: Field 17="chat"
           message = decodeLinkMicMethod(payload);
           data.method = CastMethod.LINK_MIC_METHOD;
+          data.timestamp = message.common?.createTime;
           data.content = `连麦方式`;
           processed = true;
           break;
@@ -1356,6 +1425,7 @@ export class DyCast {
           // 连麦分数更新: Field 5=user_id, Field 6=linker_id
           message = decodeLinkmicPlayModeUpdateScoreMessage(payload);
           data.method = CastMethod.LINKMIC_PLAY_MODE_UPDATE_SCORE;
+          data.timestamp = message.common?.createTime;
           data.content = `连麦分数更新`;
           processed = true;
           break;
@@ -1363,6 +1433,7 @@ export class DyCast {
           // 连麦设置通知
           message = decodeLinkSettingNotifyMessage(payload);
           data.method = CastMethod.LINK_SETTING_NOTIFY;
+          data.timestamp = message.common?.createTime;
           data.content = `连麦设置`;
           processed = true;
           break;
@@ -1370,6 +1441,7 @@ export class DyCast {
           // 音频背景图
           message = decodeAudioBGImgMessage(payload);
           data.method = CastMethod.AUDIO_BG_IMG;
+          data.timestamp = message.common?.createTime;
           data.content = `音频背景`;
           processed = true;
           break;
@@ -1377,6 +1449,7 @@ export class DyCast {
           // data.status.text(加热值), data.status.statusText(状态)
           message = decodeRoomIndicatorMessage(payload);
           data.method = CastMethod.ROOM_INDICATOR;
+          data.timestamp = message.common?.createTime;
           data.content = message.data?.status?.statusText || message.data?.status?.text || '';
           processed = true;
           break;
@@ -1709,18 +1782,20 @@ export class DyCast {
    */
   private _getSocketUrl(opts: DyCastOptions) {
     const fullOpt = Object.assign({}, defaultOpts, opts);
-    let url = `${BASE_URL}?${this._mergeOptions(fullOpt)}`;
+    let url = `${this.runtime.socketBaseUrl}?${this._mergeOptions(fullOpt)}`;
 
-    // 优先使用手动导入的 Cookie（通过 URL 参数传递，代理会提取并注入到 Cookie header）
-    const manualCookie = cookieService.getCookie();
-    if (manualCookie?.rawCookie) {
-      // 使用 _dc 参数传递 Cookie，代理会识别并转换
-      // nginx $arg_* 不自动 URL 解码，只编码会破坏 URL 结构的字符（&、#、%）
-      // 去除 "; " 中的空格：避免浏览器将空格编码为 %20，nginx 拿到原始有效 cookie 字符串
-      const safeCookie = manualCookie.rawCookie
-        .replace(/;\s+/g, ';')
-        .trim();
-      url += `&_dc=${safeCookie.replace(/[%&#]/g, c => encodeURIComponent(c))}`;
+    // 网页版代理模式可通过 URL 参数把手动 Cookie 交给代理注入。
+    if (this.runtime.useManualCookieProxy) {
+      const manualCookie = cookieService.getCookie();
+      if (manualCookie?.rawCookie) {
+        // 使用 _dc 参数传递 Cookie，代理会识别并转换
+        // nginx $arg_* 不自动 URL 解码，只编码会破坏 URL 结构的字符（&、#、%）
+        // 去除 "; " 中的空格：避免浏览器将空格编码为 %20，nginx 拿到原始有效 cookie 字符串
+        const safeCookie = manualCookie.rawCookie
+          .replace(/;\s+/g, ';')
+          .trim();
+        url += `&_dc=${safeCookie.replace(/[%&#]/g, c => encodeURIComponent(c))}`;
+      }
     }
 
     return url;
@@ -1746,10 +1821,10 @@ export class DyCast {
    */
   private async fetchConnectInfo(roomNum: string) {
     try {
-      const info = await getLiveInfo(roomNum);
+      const info = await getLiveInfo(roomNum, this.runtime.request);
       this.info = info;
       this.status = info.status;
-      const res = await getImInfo(info.roomId, info.uniqueId);
+      const res = await getImInfo(info.roomId, info.uniqueId, this.runtime.request);
       this.imInfo = res;
     } catch (err) {
       // CLog.error('DyCast LiveInfo Request Error =>', err);

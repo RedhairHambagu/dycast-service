@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:extension": "npm run build:extension",
     "build": "run-p type-check \"build-only {@}\" --",
+    "build:extension": "node scripts/build-extension.mjs && node scripts/check-extension.mjs",
     "preview": "vite preview",
     "build-only": "vite build",
-    "type-check": "vue-tsc --build"
+    "type-check": "vue-tsc --build",
+    "test:extension": "vitest run tests/extension",
+    "package:extension": "npm run build:extension && node scripts/package-extension.mjs"
   },
   "dependencies": {
     "@types/vue-virtual-scroller": "npm:@earltp/vue-virtual-scroller@^1.0.1",
@@ -19,16 +23,19 @@
   },
   "devDependencies": {
     "@tsconfig/node22": "^22.0.1",
+    "@types/chrome": "^0.2.2",
     "@types/node": "^22.14.0",
     "@types/pako": "^2.0.3",
     "@vitejs/plugin-vue": "^5.2.3",
     "@vue/tsconfig": "^0.7.0",
+    "archiver": "^8.0.0",
     "javascript-obfuscator": "^4.1.0",
     "npm-run-all2": "^7.0.2",
     "rollup-plugin-obfuscator": "^1.1.0",
     "typescript": "~5.8.0",
     "vite": "^6.2.4",
     "vite-plugin-vue-devtools": "^7.7.2",
+    "vitest": "^4.1.10",
     "vue-tsc": "^2.2.8"
   }
 }

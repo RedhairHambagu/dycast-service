@@ -37,7 +37,8 @@
               :gift="item.gift"
               :content="item.content"
               :rtf-content="item.rtfContent"
-              :gift-threshold="giftThreshold" />
+              :gift-threshold="giftThreshold"
+              :highlighted="highlightMessage(item)" />
           </DynamicScrollerItem>
         </template>
       </DynamicScroller>
@@ -66,6 +67,7 @@ interface CastListProps {
   pos?: 'center' | 'left';
   noPrefix?: boolean;
   giftThreshold?: number;
+  highlight?: (message: DyMessage) => boolean;
 }
 
 const props = withDefaults(defineProps<CastListProps>(), {
@@ -160,6 +162,11 @@ const setCastType = function (type: CastType, flag?: boolean) {
 const casts = ref<DyMessage[]>([]);
 // 所有弹幕
 const allCasts: DyMessage[] = [];
+
+const highlightMessage = function (msg: DyMessage): boolean {
+  return props.highlight ? props.highlight(msg) : false;
+};
+
 // 添加弹幕
 const appendCasts = function (msgs: DyMessage[]) {
   if (!msgs || !msgs.length) return;
