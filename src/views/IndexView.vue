@@ -48,7 +48,7 @@
     </div>
     <div class="view-center">
       <!-- 主要弹幕：聊天、礼物、房间消息 -->
-      <CastList :types="['chat', 'gift', 'room']" :gift-threshold="giftThreshold" ref="castEl" />
+      <CastList :types="['chat', 'gift', 'room']" :gift-threshold="giftThreshold" :highlight="highlightMessage" ref="castEl" />
     </div>
     <div class="view-right">
       <div class="view-input">
@@ -100,14 +100,41 @@
             <button v-if="!isCookieSet" class="cookie-btn test" @click="testCookie" :disabled="!cookieInput">测试格式</button>
           </div>
         </div>
+        <details class="blacklist-panel">
+          <summary class="blacklist-summary">
+            <span class="blacklist-label">黑名单高亮</span>
+            <span class="blacklist-status" :class="blacklistStatusClass">{{ blacklistLabel }}</span>
+          </summary>
+          <div class="blacklist-body">
+            <label class="blacklist-toggle">
+              <input
+                type="checkbox"
+                :checked="blacklist.enabled"
+                :disabled="blacklist.ids.length === 0"
+                @change="handleBlacklistToggle" />
+              <span>启用高亮（{{ blacklist.ids.length }} 个 ID）</span>
+            </label>
+            <textarea
+              v-model="blacklistInput"
+              rows="3"
+              class="blacklist-textarea"
+              placeholder="一行一个 ID，支持 sec_uid / id_str / displayId"
+              spellcheck="false"></textarea>
+            <div class="blacklist-actions">
+              <button class="blacklist-btn save" :disabled="blacklistInput.trim().length === 0" @click="handleSaveBlacklist">保存</button>
+              <button class="blacklist-btn clear" :disabled="blacklist.ids.length === 0" @click="handleClearBlacklist">清空</button>
+            </div>
+            <p class="blacklist-hint">命中 user.id 或 user.displayId 的进入/弹幕/礼物会显示红色高亮</p>
+          </div>
+        </details>
       </div>
       <div class="view-other">
         <!-- 其它弹幕：关注、点赞、进入、控制台等 -->
-        <CastList ref="otherEl" :types="['social', 'like', 'member', 'exhibition']" pos="left" no-prefix theme="dark" />
+        <CastList ref="otherEl" :types="['social', 'like', 'member', 'exhibition']" pos="left" no-prefix theme="dark" :highlight="highlightMessage" />
       </div>
       <div class="view-all">
         <!-- 所有消息：包括特效、房间消息等 -->
-        <CastList ref="allEl" :types="['all']" pos="left" no-prefix theme="dark" />
+        <CastList ref="allEl" :types="['all']" pos="left" no-prefix theme="dark" :highlight="highlightMessage" />
       </div>
     </div>
     
@@ -163,13 +190,14 @@ import {
   type LiveRoom
 } from '@/core/dycast';
 import { verifyRoomNum, verifyWsUrl } from '@/utils/verifyUtil';
-import { ref, useTemplateRef, onMounted, computed } from 'vue';
+import { ref, useTemplateRef, onMounted, computed, watch } from 'vue';
 import { cookieService } from '@/services/cookieService';
 import { CLog } from '@/utils/logUtil';
 import { getId } from '@/utils/idUtil';
 import { RelayCast } from '@/core/relay';
 import SkMessage from '@/components/Message';
 import { formatDate } from '@/utils/commonUtil';
+import { useBlacklist } from '@/hooks/useBlacklist';
 
 const showAnalyzer = ref(false);
 
@@ -182,6 +210,33 @@ import FileSaver from '@/utils/fileUtil';
 
 // 高价值礼物阈值
 const giftThreshold = ref(1000);
+
+// 黑名单（网页版用 useBlacklist，持久化在 localStorage；扩展侧用 useExtensionBridge）
+const { blacklist, setBlacklist, setBlacklistEnabled, isBlacklisted } = useBlacklist();
+const blacklistInput = ref('');
+watch(
+  blacklist,
+  value => {
+    blacklistInput.value = value.ids.join('\n');
+  },
+  { immediate: true }
+);
+const blacklistLabel = computed(() =>
+  blacklist.value.enabled ? '已启用' : blacklist.value.ids.length ? '已关闭' : '未配置'
+);
+const blacklistStatusClass = computed(() => ({
+  enabled: blacklist.value.enabled,
+  configured: !blacklist.value.enabled && blacklist.value.ids.length > 0
+}));
+const highlightMessage = (msg: { user?: { id?: string; displayId?: string } }): boolean =>
+  isBlacklisted(msg.user);
+const handleSaveBlacklist = () => setBlacklist(blacklistInput.value);
+const handleClearBlacklist = () => {
+  blacklistInput.value = '';
+  setBlacklist('');
+};
+const handleBlacklistToggle = (event: Event) =>
+  setBlacklistEnabled((event.target as HTMLInputElement).checked);
 
 // 连接状态
 const connectStatus = ref<ConnectStatus>(0);
@@ -769,7 +824,6 @@ const closeDebugger = function () {
 };
 
 // 监听调试开关变化，自动刷新统计
-import { watch } from 'vue';
 watch(showDebugger, (val) => {
   if (val && castWs) {
     refreshDebuggerStats();
@@ -1044,6 +1098,83 @@ $tool: #8b968d;
         &.clear { background: #f56c6c; }
         &:hover:not(:disabled) { opacity: 0.9; }
       }
+    }
+  }
+  .blacklist-panel {
+    background: #fff;
+    border: 1px solid $bd;
+    border-radius: 4px;
+    padding: 8px 12px;
+    .blacklist-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+      &::-webkit-details-marker { display: none; }
+      .blacklist-label {
+        font-family: 'mkwxy';
+        font-size: 0.9rem;
+        color: #666;
+      }
+      .blacklist-status {
+        font-size: 0.8rem;
+        &.enabled { color: #c94a4a; font-weight: bold; }
+        &.configured { color: #888; }
+      }
+    }
+    .blacklist-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed $bd;
+    }
+    .blacklist-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.85rem;
+      color: #444;
+      input { accent-color: #c94a4a; }
+      input:disabled + span { color: #bbb; }
+    }
+    .blacklist-textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid #ddd;
+      border-radius: 3px;
+      padding: 6px;
+      font-size: 0.85rem;
+      resize: vertical;
+      outline: none;
+      font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      &:focus { border-color: #c94a4a; }
+    }
+    .blacklist-actions {
+      display: flex;
+      gap: 8px;
+      .blacklist-btn {
+        flex: 1;
+        padding: 4px 0;
+        font-size: 0.85rem;
+        border: none;
+        border-radius: 3px;
+        cursor: pointer;
+        color: #fff;
+        &:disabled { cursor: not-allowed; opacity: 0.55; }
+        &.save { background: $theme; }
+        &.clear { background: #f56c6c; }
+        &:hover:not(:disabled) { opacity: 0.9; }
+      }
+    }
+    .blacklist-hint {
+      margin: 0;
+      font-size: 0.78rem;
+      color: #888;
+      line-height: 1.4;
     }
   }
   .view-other {

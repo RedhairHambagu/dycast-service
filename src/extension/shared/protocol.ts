@@ -1,5 +1,13 @@
 import type { ConnectStatus, DyLiveInfo, DyMessage, LiveRoom } from '@/core/dycast';
 
+// 黑名单纯逻辑放 core/blacklist.ts（扩展和网页版共用）；礼物阈值仅扩展持久化，留在这里
+export {
+  type BlacklistState,
+  normalizeBlacklistInput,
+  isUserBlacklisted,
+  createEmptyBlacklist
+} from '@/core/blacklist';
+
 export type NetworkStageCode =
   | 'idle'
   | 'sdk-csp'
@@ -34,24 +42,6 @@ export const clampGiftThreshold = (value: number): number => {
   if (!Number.isFinite(value)) return DEFAULT_GIFT_THRESHOLD;
   return Math.max(0, Math.round(value));
 };
-
-export const normalizeBlacklistInput = (raw: string): string[] => {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const piece of raw.split(/[\s,，;；\n\r\t]+/)) {
-    const trimmed = piece.trim();
-    if (!trimmed) continue;
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
-  }
-  return result;
-};
-
-export interface BlacklistState {
-  ids: string[];
-  enabled: boolean;
-}
 
 export interface RuntimeSnapshot {
   sessionId: string;

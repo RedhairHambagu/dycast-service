@@ -1,11 +1,14 @@
 import { computed, onBeforeUnmount, readonly, ref } from 'vue';
 import type { DyMessage } from '@/core/dycast';
 import {
+  type BlacklistState,
+  createEmptyBlacklist,
+  normalizeBlacklistInput
+} from '@/core/blacklist';
+import {
   clampGiftThreshold,
   createRequestId,
   DEFAULT_GIFT_THRESHOLD,
-  normalizeBlacklistInput,
-  type BlacklistState,
   type CookieStatus,
   type NetworkStageState,
   type RoomCandidate,
@@ -23,7 +26,7 @@ export const useExtensionBridge = () => {
   const candidate = ref<RoomCandidate>();
   const cookieStatus = ref<CookieStatus>();
   const giftThreshold = ref<number>(DEFAULT_GIFT_THRESHOLD);
-  const blacklist = ref<BlacklistState>({ ids: [], enabled: false });
+  const blacklist = ref<BlacklistState>(createEmptyBlacklist());
   const blacklistSet = computed(() => new Set(blacklist.value.ids));
   const networkStage = ref<NetworkStageState>({
     code: 'idle',
