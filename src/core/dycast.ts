@@ -1141,11 +1141,34 @@ export class DyCast {
         case CastMethod.ROOM_MESSAGE:
           message = decodeRoomMessage(payload);
           data.method = CastMethod.ROOM_MESSAGE;
-          data.timestamp = message.common?.createTime;
           data.bizScene = message.bizScene;
 
           // 格式化消息内容（优先级：displayText > content > bizScene）
           const displayText = message.common?.displayText;
+
+          // 仅对星守护/会员订阅这两类消息,补 user 和 timestamp
+          // 这两类消息历史上一直缺这两个字段:user 在 displayText.pieces[].userValue.user,
+          // timestamp 在 common.createTime
+          const isTargetRoomBizScene =
+            message.bizScene === 'star_guard_activate_text' ||
+            message.bizScene === 'subscribe_anchor_mvp_v2';
+
+          if (isTargetRoomBizScene) {
+            // timestamp:多源回退,common.createTime 是主路径
+            data.timestamp = message.common?.createTime;
+
+            // user:从 displayText.pieces 里第一个带 userValue.user 的 piece 取
+            if (displayText && !data.user && displayText.pieces?.length) {
+              const userPiece = displayText.pieces.find((p) => p?.userValue?.user);
+              if (userPiece?.userValue?.user) {
+                data.user = this._getCastUser(userPiece.userValue.user);
+              }
+            }
+          } else {
+            // 其他 bizScene 保持原有 timestamp 行为
+            data.timestamp = message.common?.createTime;
+          }
+
           if (displayText) {
             data.content = this._formatDisplayText(displayText);
           }
