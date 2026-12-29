@@ -70,6 +70,16 @@
           :test="verifyWssUrl"
           @confirm="relayCast"
           @cancel="stopRelayCast" />
+        <ConnectInput
+          ref="streamRecInput"
+          label="开播推送"
+          placeholder="stream-rec WS 地址，如 ws://host:12555/live/update"
+          confirm-text="监听"
+          cancel-text="停止"
+          v-model:value="streamRecUrl"
+          :test="verifyWssUrl"
+          @confirm="connectStreamRec"
+          @cancel="disconnectStreamRec" />
         <div class="gift-threshold-input">
           <label class="threshold-label">高价值礼物阈值</label>
           <input 
@@ -190,7 +200,7 @@ import {
   type LiveRoom
 } from '@/core/dycast';
 import { verifyRoomNum, verifyWsUrl } from '@/utils/verifyUtil';
-import { ref, useTemplateRef, onMounted, computed, watch } from 'vue';
+import { ref, useTemplateRef, onMounted, onUnmounted, computed, watch } from 'vue';
 import { cookieService } from '@/services/cookieService';
 import { CLog } from '@/utils/logUtil';
 import { getId } from '@/utils/idUtil';
@@ -314,6 +324,9 @@ const testCookie = () => {
 
 onMounted(() => {
   loadCookie();
+  if (localStorage.getItem('dycast_stream_rec_enabled') === 'true' && verifyWsUrl(streamRecUrl.value)) {
+    connectStreamRec();
+  }
 });
 
 /** 直播间信息 */
@@ -340,6 +353,30 @@ const castSet = new Set<string>();
 let castWs: DyCast | undefined;
 // 转发客户端
 let relayWs: RelayCast | undefined;
+// stream-rec 开播推送 WS 客户端
+let streamRecWs: WebSocket | undefined;
+// stream-rec 连接状态（0=未连接 1=已连接 2=错误）
+const streamRecStatus = ref<ConnectStatus>(0);
+// 优先使用上次连接的地址，否则使用本机默认地址
+const streamRecUrl = ref<string>(localStorage.getItem('dycast_stream_rec_url') || 'ws://localhost:12555/live/update');
+let streamRecEnabled = false;
+// stream-rec 输入框 ref
+const streamRecInputRef = useTemplateRef('streamRecInput');
+// 是否正在自动重连
+let streamRecReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+// stream-rec 心跳定时器（每 25 秒维持连接，防止服务端 55 秒超时关闭）
+let streamRecHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
+type LiveAutoRetry = {
+  room: string;
+  deadline: number;
+  timer?: ReturnType<typeof setTimeout>;
+  attempt?: DyCast;
+  cancelled: boolean;
+};
+let liveAutoRetry: LiveAutoRetry | undefined;
+const LIVE_RETRY_INTERVAL_MS = 10_000;
+const LIVE_RETRY_WINDOW_MS = 120_000;
 
 /**
  * 验证房间号
@@ -563,17 +600,62 @@ function clearMessageList() {
   if (otherRef.value) otherRef.value.clearCasts();
 }
 
+function cancelLiveAutoRetry(message?: string) {
+  const retry = liveAutoRetry;
+  if (!retry) return;
+  retry.cancelled = true;
+  if (retry.timer) clearTimeout(retry.timer);
+  liveAutoRetry = undefined;
+  retry.attempt?.close(1000, '取消自动连接');
+  if (!castWs || castWs === retry.attempt) setRoomInputStatus(false);
+  if (message) addConsoleMessage(message);
+}
+
+function scheduleLiveAutoRetry(retry: LiveAutoRetry) {
+  if (liveAutoRetry !== retry || retry.cancelled) return;
+  retry.attempt = undefined;
+  if (Date.now() + LIVE_RETRY_INTERVAL_MS > retry.deadline) {
+    cancelLiveAutoRetry(`[stream-rec] 房间 ${retry.room} 自动连接超时，请手动连接`);
+    SkMessage.warning('自动连接超时，请检查直播间状态后手动连接');
+    return;
+  }
+  setRoomInputStatus(true);
+  addConsoleMessage(`[stream-rec] 房间 ${retry.room} 暂未连接，${LIVE_RETRY_INTERVAL_MS / 1000} 秒后重试`);
+  retry.timer = setTimeout(() => {
+    retry.timer = undefined;
+    if (liveAutoRetry !== retry || retry.cancelled) return;
+    if (Date.now() > retry.deadline) {
+      cancelLiveAutoRetry(`[stream-rec] 房间 ${retry.room} 自动连接超时，请手动连接`);
+      return;
+    }
+    if (castWs) {
+      cancelLiveAutoRetry('[stream-rec] 已有其他聊天室连接，停止自动重试');
+      return;
+    }
+    roomNum.value = retry.room;
+    connectLive();
+  }, LIVE_RETRY_INTERVAL_MS);
+}
+
 /**
  * 连接房间
  */
 const connectLive = function () {
+  if (castWs) {
+    SkMessage.warning('当前已有直播间正在连接或已连接，请先断开');
+    setRoomInputStatus(true);
+    return;
+  }
   try {
     // 清空上一次连接的消息
     clearMessageList();
     CLog.debug('正在连接:', roomNum.value);
     SkMessage.info(`正在连接：${roomNum.value}`);
     const cast = new DyCast(roomNum.value);
-    
+    const retry = liveAutoRetry?.room === roomNum.value ? liveAutoRetry : undefined;
+    if (retry) retry.attempt = cast;
+    let opened = false;
+
     // 可选：启用存档功能用于调试
     // cast.enableArchive({
     //   autoExport: false,
@@ -582,6 +664,15 @@ const connectLive = function () {
     // });
     
     cast.on('open', (ev, info) => {
+      if (retry?.cancelled) {
+        cast.close(1000, '取消自动连接');
+        return;
+      }
+      opened = true;
+      if (retry && liveAutoRetry === retry) {
+        retry.attempt = undefined;
+        liveAutoRetry = undefined;
+      }
       CLog.info('DyCast 房间连接成功');
       SkMessage.success(`房间连接成功[${roomNum.value}]`);
       setRoomInputStatus(true);
@@ -590,13 +681,24 @@ const connectLive = function () {
       addConsoleMessage('直播间已连接');
     });
     cast.on('error', err => {
+      if (retry && (!opened && (retry.cancelled || castWs !== cast))) return;
       CLog.error('DyCast 连接出错 =>', err);
       SkMessage.error(`连接出错: ${err}`);
       connectStatus.value = 2;
-      setRoomInputStatus(false);
+      setRoomInputStatus(Boolean(retry && !opened && !retry.cancelled));
     });
     cast.on('close', (code, reason) => {
+      if (castWs === cast) castWs = undefined;
       CLog.info(`DyCast 房间已关闭[${code}] => ${reason}`);
+      if (retry && !opened) {
+        if (retry.cancelled) return;
+        if (code === DyCastCloseCode.LIVE_END || code === DyCastCloseCode.CONNECTING_ERROR) {
+          connectStatus.value = 0;
+          scheduleLiveAutoRetry(retry);
+          return;
+        }
+        cancelLiveAutoRetry();
+      }
 
       connectStatus.value = 3;
       setRoomInputStatus(false);
@@ -616,7 +718,8 @@ const connectLive = function () {
           ext: '.json',
           mimeType: 'application/json',
           description: '弹幕数据',
-          existStrategy: 'new'
+          existStrategy: 'new',
+          forceFallback: true
         })
           .then(res => {
             if (res.success) {
@@ -688,17 +791,19 @@ const connectLive = function () {
       SkMessage.success('房间重连完成');
       addConsoleMessage('重连成功，继续接收弹幕');
     });
-    cast.connect();
     castWs = cast;
+    cast.connect();
   } catch (err) {
     CLog.error('房间连接过程出错:', err);
     SkMessage.error('房间连接过程出错');
     setRoomInputStatus(false);
     castWs = void 0;
+    if (liveAutoRetry) scheduleLiveAutoRetry(liveAutoRetry);
   }
 };
 /** 断开连接 */
 const disconnectLive = function () {
+  cancelLiveAutoRetry('[stream-rec] 已取消自动连接');
   if (castWs) castWs.close(1000, '断开连接');
 };
 
@@ -748,7 +853,176 @@ const stopRelayCast = function () {
   if (relayWs) relayWs.close(1000);
 };
 
-/** 调试相关功能 */
+// ─── stream-rec 开播自动连接 ───────────────────────────────────────────
+
+/**
+ * 从抖音直播 URL 提取房间号（8-12 位数字路径段）
+ * 例：https://live.douyin.com/123456789  →  "123456789"
+ */
+function extractRoomNumFromUrl(url: string): string | null {
+  try {
+    const path = new URL(url).pathname;
+    const match = path.match(/\/(\d{8,12})(?:\/|$)/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 设置 stream-rec 输入框状态 */
+function setStreamRecInputStatus(connected: boolean) {
+  if (streamRecInputRef.value) streamRecInputRef.value.setStatus(connected);
+}
+
+/** 连接 stream-rec /live/update WS */
+const connectStreamRec = function () {
+  if (streamRecWs && (streamRecWs.readyState === WebSocket.OPEN || streamRecWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (streamRecReconnectTimer) {
+    clearTimeout(streamRecReconnectTimer);
+    streamRecReconnectTimer = undefined;
+  }
+  const url = streamRecUrl.value.trim();
+  if (!verifyWsUrl(url)) {
+    setStreamRecInputStatus(false);
+    return;
+  }
+  streamRecEnabled = true;
+  localStorage.setItem('dycast_stream_rec_url', url);
+  localStorage.setItem('dycast_stream_rec_enabled', 'true');
+
+  CLog.info('正在连接 stream-rec =>', url);
+  SkMessage.info(`正在连接 stream-rec: ${url}`);
+
+  try {
+    const ws = new WebSocket(url);
+
+    ws.addEventListener('open', () => {
+      if (streamRecWs !== ws) return;
+      streamRecHeartbeatTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array([0x88, 0x88, 0x88, 0x88]));
+      }, 25000);
+      CLog.info('stream-rec WS 已连接');
+      SkMessage.success('stream-rec 开播推送已连接');
+      streamRecStatus.value = 1;
+      setStreamRecInputStatus(true);
+      addConsoleMessage('stream-rec 开播推送已连接');
+    });
+
+    ws.addEventListener('message', (ev) => {
+      if (streamRecWs !== ws || typeof ev.data !== 'string') return;
+      try {
+        const event = JSON.parse(ev.data);
+        if (!event || typeof event !== 'object') return;
+
+        const type: string = event.type ?? '';
+
+        // StreamerOnline：主播上线 → 自动连接聊天室
+        if (type.endsWith('StreamerOnline')) {
+          const streamerUrl: string = event.streamerUrl ?? '';
+          const platform: string = (event.streamerPlatform ?? '').toUpperCase();
+          const streamerName: string = event.streamer ?? '未知主播';
+          const streamTitle: string = event.streamTitle ?? '';
+
+          CLog.info(`[stream-rec] 收到开播事件: ${streamerName} (${platform}) - ${streamTitle}`);
+
+          // 仅处理抖音平台
+          if (platform !== 'DOUYIN') {
+            addConsoleMessage(`[stream-rec] ${streamerName} 开播（${platform}），非抖音，跳过自动连接`);
+            return;
+          }
+
+          const room = extractRoomNumFromUrl(streamerUrl);
+          if (!room) {
+            CLog.warn('[stream-rec] 无法从 URL 提取房间号:', streamerUrl);
+            addConsoleMessage(`[stream-rec] ${streamerName} 开播，但无法解析房间号: ${streamerUrl}`);
+            return;
+          }
+
+          addConsoleMessage(`[stream-rec] ${streamerName} 开播（${streamTitle}），房间号: ${room}`);
+
+          if (castWs || liveAutoRetry) {
+            const currentRoom = liveAutoRetry?.room || roomNum.value;
+            addConsoleMessage(room === currentRoom
+              ? `[stream-rec] 房间 ${room} 正在连接或等待重试，跳过`
+              : `[stream-rec] 当前已有房间 ${currentRoom}，跳过房间 ${room}`);
+            return;
+          }
+
+          roomNum.value = room;
+          liveAutoRetry = { room, deadline: Date.now() + LIVE_RETRY_WINDOW_MS, cancelled: false };
+          setRoomInputStatus(true);
+          connectLive();
+        }
+
+        if ((type.endsWith('StreamerRecordStop') || type.endsWith('StreamerOffline')) && liveAutoRetry) {
+          const room = typeof event.streamerUrl === 'string' ? extractRoomNumFromUrl(event.streamerUrl) : null;
+          if (room && room === liveAutoRetry.room && String(event.streamerPlatform).toUpperCase() === 'DOUYIN') {
+            cancelLiveAutoRetry(`[stream-rec] 房间 ${room} 已停止录制，取消自动重试`);
+          }
+        }
+      } catch (err) {
+        CLog.warn('[stream-rec] 解析事件失败', err);
+      }
+    });
+
+    ws.addEventListener('close', (ev) => {
+      if (streamRecWs !== ws) return;
+      if (streamRecHeartbeatTimer) clearInterval(streamRecHeartbeatTimer);
+      streamRecHeartbeatTimer = undefined;
+      CLog.info(`stream-rec WS 已关闭: ${ev.code}`);
+      streamRecStatus.value = 0;
+      setStreamRecInputStatus(streamRecEnabled);
+      streamRecWs = undefined;
+      if (streamRecEnabled) {
+        // 非主动断开时自动重连
+        addConsoleMessage('stream-rec 连接断开，5 秒后重连...');
+        streamRecReconnectTimer = setTimeout(() => {
+          if (streamRecEnabled) connectStreamRec();
+        }, 5000);
+      } else {
+        addConsoleMessage('stream-rec 开播推送已断开');
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      if (streamRecWs !== ws) return;
+      CLog.warn('stream-rec WS 出错');
+      streamRecStatus.value = 2;
+    });
+
+    streamRecWs = ws;
+  } catch (err) {
+    CLog.error('stream-rec 连接异常:', err);
+    SkMessage.error('stream-rec 连接异常');
+    streamRecStatus.value = 2;
+  }
+};
+
+function closeStreamRec() {
+  cancelLiveAutoRetry();
+  streamRecEnabled = false;
+  if (streamRecHeartbeatTimer) clearInterval(streamRecHeartbeatTimer);
+  streamRecHeartbeatTimer = undefined;
+  if (streamRecReconnectTimer) {
+    clearTimeout(streamRecReconnectTimer);
+    streamRecReconnectTimer = undefined;
+  }
+  if (streamRecWs) {
+    streamRecWs.close(1000, '手动断开');
+    streamRecWs = undefined;
+  }
+  streamRecStatus.value = 0;
+  setStreamRecInputStatus(false);
+}
+
+const disconnectStreamRec = function () {
+  localStorage.removeItem('dycast_stream_rec_enabled');
+  closeStreamRec();
+  addConsoleMessage('stream-rec 开播推送已断开');
+};
+
 const debuggerStats = ref({
   totalTypes: 0,
   unprocessedCount: 0,
@@ -917,6 +1191,10 @@ const loadCastFromFile = async function () {
 
   input.click();
 };
+
+onUnmounted(() => {
+  closeStreamRec();
+});
 </script>
 
 <style lang="scss" scoped>
